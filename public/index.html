@@ -1,0 +1,111 @@
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Resume RAG Chatbot</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f4f4;
+            padding: 40px;
+        }
+
+        .container {
+            max-width: 600px;
+            margin: auto;
+            background: white;
+            padding: 25px;
+            border-radius: 10px;
+        }
+
+        input {
+            width: 75%;
+            padding: 12px;
+        }
+
+        button {
+            padding: 12px;
+            cursor: pointer;
+            background: #2563eb;
+            color: white;
+            border: none;
+        }
+
+        #answer {
+            margin-top: 20px;
+            padding: 15px;
+            background: #eeeeee;
+            border-radius: 5px;
+        }
+    </style>
+
+</head>
+
+<body>
+
+    <div class="container">
+
+        <h2>Resume RAG Chatbot</h2>
+
+        <p>Ask any question about the resume.</p>
+
+        <input
+            type="text"
+            id="question"
+            placeholder="Enter your question..."
+        >
+
+        <button onclick="askQuestion()">Ask</button>
+
+        <div id="answer">
+            Your answer will appear here.
+        </div>
+
+    </div>
+
+    <script>
+
+        async function askQuestion() {
+
+            // Get question from input field
+            const question = document.getElementById("question").value;
+
+            // Get answer div
+            const answerDiv = document.getElementById("answer");
+
+            // Show loading message
+            answerDiv.innerText = "Thinking...";
+
+            // Send request to Express backend
+            const response = await fetch("/ask", {
+
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json"
+                },
+
+                body: JSON.stringify({
+                    question: question
+                })
+
+            });
+
+            // Convert response into JSON
+            const data = await response.json();
+
+            // Display answer
+            answerDiv.innerText = data.answer || data.error;
+
+        }
+
+    </script>
+
+</body>
+
+</html>
