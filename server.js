@@ -1,6 +1,9 @@
-
 import express from "express";
 import dotenv from "dotenv";
+import multer from "multer";
+import path from "node:path";
+import crypto from "node:crypto";
+import { mkdir, unlink } from "node:fs/promises";
 
 // PDF loader
 import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
@@ -29,10 +32,13 @@ app.use(express.json());
 // Serve HTML, CSS and JS from public folder
 app.use(express.static("public"));
 
+// Make sure the temporary upload folder exists
+await mkdir("uploads", { recursive: true });
+
 // Initialize Google embeddings
 // Documents and queries must use different task types for good retrieval:
 // RETRIEVAL_DOCUMENT for the PDF chunks, RETRIEVAL_QUERY for the question.
-class ResumeEmbeddings extends GoogleGenerativeAIEmbeddings {
+class DocumentEmbeddings extends GoogleGenerativeAIEmbeddings {
 
   constructor(fields) {
     super({ ...fields, taskType: "RETRIEVAL_DOCUMENT" });
@@ -49,7 +55,7 @@ class ResumeEmbeddings extends GoogleGenerativeAIEmbeddings {
 
 }
 
-const embeddings = new ResumeEmbeddings({
+const embeddings = new DocumentEmbeddings({
   model: "gemini-embedding-001",
 });
 
@@ -59,20 +65,50 @@ const llm = new ChatGoogleGenerativeAI({
   temperature: 0.2,
 });
 
-// Store vector database
-let vectorStore;
+// Store the vector database for the currently uploaded PDF
+let vectorStore = null;
+let currentDocument = null;
 
-// Function to initialize RAG
-async function initializeRAG() {
+// Configure PDF uploads
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: "uploads/",
+    filename: (req, file, cb) => {
+      cb(null, `${Date.now()}-${crypto.randomUUID()}.pdf`);
+    },
+  }),
+  limits: {
+    fileSize: 20 * 1024 * 1024, // 20 MB
+  },
+  fileFilter: (req, file, cb) => {
+    const isPDF =
+      file.mimetype === "application/pdf" ||
+      path.extname(file.originalname).toLowerCase() === ".pdf";
+
+    if (isPDF) {
+      cb(null, true);
+    } else {
+      cb(new Error("Only PDF files are allowed"));
+    }
+  },
+});
+
+// Load a PDF, split it, and build an in-memory vector store
+async function buildVectorStore(filePath) {
 
   // 1. Load PDF
-  const loader = new PDFLoader("./NamanPurwarResume.pdf");
+  const loader = new PDFLoader(filePath);
 
   const docs = await loader.load();
 
-  console.log("PDF loaded successfully");
+  // 2. Check that the PDF contains readable text
+  const hasText = docs.some((doc) => doc.pageContent.trim().length > 0);
 
-  // 2. Split documents
+  if (!hasText) {
+    throw new Error("No readable text found in this PDF");
+  }
+
+  // 3. Split documents
   const splitter = new RecursiveCharacterTextSplitter({
     chunkSize: 1000,
     chunkOverlap: 200,
@@ -80,18 +116,69 @@ async function initializeRAG() {
 
   const splitDocs = await splitter.splitDocuments(docs);
 
-  console.log("Documents split successfully");
-
-  // 3. Create embeddings and vector store
-  vectorStore = await MemoryVectorStore.fromDocuments(
+  // 4. Create embeddings and vector store
+  const store = await MemoryVectorStore.fromDocuments(
     splitDocs,
     embeddings
   );
 
-  console.log("Vector store created successfully");
+  return {
+    store,
+    pages: docs.length,
+    chunks: splitDocs.length,
+  };
 }
 
-// API to ask questions
+// API to upload a PDF
+app.post("/upload", upload.single("pdf"), async (req, res) => {
+
+  if (!req.file) {
+    return res.status(400).json({
+      error: "Please upload a PDF file",
+    });
+  }
+
+  try {
+
+    console.log(`Processing PDF: ${req.file.originalname}`);
+
+    const { store, pages, chunks } = await buildVectorStore(req.file.path);
+
+    vectorStore = store;
+
+    currentDocument = {
+      name: req.file.originalname,
+      pages,
+      chunks,
+    };
+
+    console.log(
+      `PDF processed successfully: ${pages} page(s), ${chunks} chunk(s)`
+    );
+
+    res.json({
+      message: "PDF processed successfully",
+      document: currentDocument,
+    });
+
+  } catch (error) {
+
+    console.error("PDF processing failed:", error);
+
+    res.status(400).json({
+      error: "Could not process this PDF. Make sure it contains readable text.",
+    });
+
+  } finally {
+
+    // Remove the temporary upload after processing
+    await unlink(req.file.path).catch(() => {});
+
+  }
+
+});
+
+// API to ask questions about the uploaded PDF
 app.post("/ask", async (req, res) => {
 
   try {
@@ -106,7 +193,14 @@ app.post("/ask", async (req, res) => {
       });
     }
 
-    // 4. Similarity search
+    // Check if a PDF has been uploaded
+    if (!vectorStore) {
+      return res.status(400).json({
+        error: "Please upload a PDF first",
+      });
+    }
+
+    // 5. Similarity search
     const documents = await vectorStore.similaritySearch(
       question,
       3
@@ -120,6 +214,8 @@ app.post("/ask", async (req, res) => {
     // Create prompt
     const prompt = `
       Answer the question using only the given context.
+
+      If the answer is not in the context, say that you could not find it in the PDF.
 
       Context:
       ${context}
@@ -148,39 +244,59 @@ app.post("/ask", async (req, res) => {
 
 });
 
-// Start server after initializing RAG
-async function startServer() {
+// Handle upload and server errors with clear messages
+app.use((error, req, res, next) => {
 
-  try {
+  if (error instanceof multer.MulterError) {
 
-    await initializeRAG();
+    if (error.code === "LIMIT_FILE_SIZE") {
+      return res.status(400).json({
+        error: "PDF is too large. Maximum size is 20 MB.",
+      });
+    }
 
-    const port = process.env.PORT || 3000;
-
-    const server = app.listen(port, () => {
-      console.log(`Server running on http://localhost:${port}`);
+    return res.status(400).json({
+      error: error.message,
     });
-
-    // Give a clear message instead of crashing silently
-    server.on("error", (error) => {
-
-      if (error.code === "EADDRINUSE") {
-        console.error(
-          `Port ${port} is already in use. Stop the other process or set a different PORT in .env`
-        );
-      } else {
-        console.error("Server error:", error);
-      }
-
-      process.exit(1);
-    });
-
-  } catch (error) {
-
-    console.error("RAG initialization failed:", error);
-    process.exit(1);
 
   }
+
+  if (error.message === "Only PDF files are allowed") {
+    return res.status(400).json({
+      error: error.message,
+    });
+  }
+
+  console.error(error);
+
+  res.status(500).json({
+    error: "Something went wrong",
+  });
+
+});
+
+// Start server
+function startServer() {
+
+  const port = process.env.PORT || 3000;
+
+  const server = app.listen(port, () => {
+    console.log(`Server running on http://localhost:${port}`);
+  });
+
+  // Give a clear message instead of crashing silently
+  server.on("error", (error) => {
+
+    if (error.code === "EADDRINUSE") {
+      console.error(
+        `Port ${port} is already in use. Stop the other process or set a different PORT in .env`
+      );
+    } else {
+      console.error("Server error:", error);
+    }
+
+    process.exit(1);
+  });
 
 }
 

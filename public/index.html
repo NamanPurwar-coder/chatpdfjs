@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -6,41 +5,122 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>Resume RAG Chatbot</title>
+    <title>PDF RAG Chatbot</title>
 
     <style>
+        * {
+            box-sizing: border-box;
+        }
+
         body {
             font-family: Arial, sans-serif;
             background: #f4f4f4;
-            padding: 40px;
+            padding: 40px 20px;
+            margin: 0;
+            color: #1f2937;
         }
 
         .container {
-            max-width: 600px;
+            max-width: 700px;
             margin: auto;
             background: white;
-            padding: 25px;
+            padding: 30px;
             border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
         }
 
-        input {
-            width: 75%;
+        h2 {
+            margin-top: 0;
+        }
+
+        .section {
+            margin-bottom: 24px;
+        }
+
+        .section-title {
+            font-size: 14px;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #6b7280;
+            margin-bottom: 8px;
+        }
+
+        .upload-row {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        input[type="file"] {
+            flex: 1;
+            min-width: 200px;
+            padding: 10px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            background: #fafafa;
+        }
+
+        input[type="text"] {
+            width: 100%;
             padding: 12px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            font-size: 15px;
+        }
+
+        input[type="text"]:disabled {
+            background: #f3f4f6;
+            cursor: not-allowed;
         }
 
         button {
-            padding: 12px;
+            padding: 12px 20px;
             cursor: pointer;
             background: #2563eb;
             color: white;
             border: none;
+            border-radius: 6px;
+            font-size: 15px;
+        }
+
+        button:hover:not(:disabled) {
+            background: #1d4ed8;
+        }
+
+        button:disabled {
+            background: #93c5fd;
+            cursor: not-allowed;
+        }
+
+        .status {
+            margin-top: 10px;
+            font-size: 14px;
+            color: #6b7280;
+        }
+
+        .status.ok {
+            color: #15803d;
+        }
+
+        .status.error {
+            color: #b91c1c;
         }
 
         #answer {
-            margin-top: 20px;
-            padding: 15px;
-            background: #eeeeee;
-            border-radius: 5px;
+            margin-top: 24px;
+            padding: 16px;
+            background: #f3f4f6;
+            border-radius: 6px;
+            min-height: 60px;
+            white-space: pre-wrap;
+            line-height: 1.5;
+        }
+
+        .hint {
+            font-size: 13px;
+            color: #9ca3af;
+            margin-top: 6px;
         }
     </style>
 
@@ -50,17 +130,41 @@
 
     <div class="container">
 
-        <h2>Resume RAG Chatbot</h2>
+        <h2>PDF RAG Chatbot</h2>
 
-        <p>Ask any question about the resume.</p>
+        <p>Upload a PDF document, then ask questions about it.</p>
 
-        <input
-            type="text"
-            id="question"
-            placeholder="Enter your question..."
-        >
+        <div class="section">
+            <div class="section-title">1. Upload a PDF</div>
 
-        <button onclick="askQuestion()">Ask</button>
+            <div class="upload-row">
+                <input
+                    type="file"
+                    id="pdfFile"
+                    accept="application/pdf,.pdf"
+                >
+                <button id="uploadBtn" onclick="uploadPDF()">Upload PDF</button>
+            </div>
+
+            <div id="uploadStatus" class="status">No PDF uploaded yet.</div>
+        </div>
+
+        <div class="section">
+            <div class="section-title">2. Ask a question</div>
+
+            <div class="upload-row">
+                <input
+                    type="text"
+                    id="question"
+                    placeholder="Enter your question about the PDF..."
+                    disabled
+                    onkeydown="if (event.key === 'Enter') askQuestion()"
+                >
+                <button id="askBtn" onclick="askQuestion()" disabled>Ask</button>
+            </div>
+
+            <div class="hint">Questions are answered using only the uploaded PDF.</div>
+        </div>
 
         <div id="answer">
             Your answer will appear here.
@@ -70,37 +174,129 @@
 
     <script>
 
+        const fileInput = document.getElementById("pdfFile");
+        const uploadBtn = document.getElementById("uploadBtn");
+        const uploadStatus = document.getElementById("uploadStatus");
+        const questionInput = document.getElementById("question");
+        const askBtn = document.getElementById("askBtn");
+        const answerDiv = document.getElementById("answer");
+
+        let isReady = false;
+
+        // Show upload status with optional styling
+        function setStatus(message, type) {
+            uploadStatus.textContent = message;
+            uploadStatus.className = "status" + (type ? " " + type : "");
+        }
+
+        // Upload the selected PDF
+        async function uploadPDF() {
+
+            const file = fileInput.files[0];
+
+            if (!file) {
+                setStatus("Please choose a PDF file first.", "error");
+                return;
+            }
+
+            if (!file.name.toLowerCase().endsWith(".pdf")) {
+                setStatus("Only PDF files are supported.", "error");
+                return;
+            }
+
+            // Reset the previous document while the new one is processed
+            isReady = false;
+            uploadBtn.disabled = true;
+            questionInput.disabled = true;
+            askBtn.disabled = true;
+            answerDiv.textContent = "Your answer will appear here.";
+            setStatus("Processing PDF... this may take a few seconds.");
+
+            const formData = new FormData();
+            formData.append("pdf", file);
+
+            try {
+
+                const response = await fetch("/upload", {
+                    method: "POST",
+                    body: formData,
+                });
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || "Upload failed");
+                }
+
+                isReady = true;
+                questionInput.disabled = false;
+                askBtn.disabled = false;
+                questionInput.focus();
+
+                const pageLabel = data.document.pages === 1 ? "page" : "pages";
+
+                setStatus(
+                    `Ready: ${data.document.name} (${data.document.pages} ${pageLabel}, ${data.document.chunks} chunks)`,
+                    "ok"
+                );
+
+            } catch (error) {
+
+                setStatus(error.message, "error");
+
+            } finally {
+
+                uploadBtn.disabled = false;
+
+            }
+
+        }
+
+        // Ask a question about the uploaded PDF
         async function askQuestion() {
 
-            // Get question from input field
-            const question = document.getElementById("question").value;
+            const question = questionInput.value.trim();
 
-            // Get answer div
-            const answerDiv = document.getElementById("answer");
+            if (!isReady) {
+                answerDiv.textContent = "Please upload a PDF first.";
+                return;
+            }
 
-            // Show loading message
-            answerDiv.innerText = "Thinking...";
+            if (!question) {
+                answerDiv.textContent = "Please enter a question.";
+                return;
+            }
 
-            // Send request to Express backend
-            const response = await fetch("/ask", {
+            answerDiv.textContent = "Thinking...";
+            askBtn.disabled = true;
 
-                method: "POST",
+            try {
 
-                headers: {
-                    "Content-Type": "application/json"
-                },
+                const response = await fetch("/ask", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ question }),
+                });
 
-                body: JSON.stringify({
-                    question: question
-                })
+                const data = await response.json();
 
-            });
+                if (!response.ok) {
+                    throw new Error(data.error || "Something went wrong");
+                }
 
-            // Convert response into JSON
-            const data = await response.json();
+                answerDiv.textContent = data.answer;
 
-            // Display answer
-            answerDiv.innerText = data.answer || data.error;
+            } catch (error) {
+
+                answerDiv.textContent = error.message;
+
+            } finally {
+
+                askBtn.disabled = false;
+
+            }
 
         }
 

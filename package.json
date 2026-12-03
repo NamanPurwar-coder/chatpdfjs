@@ -1,7 +1,7 @@
 {
   "name": "pdfbot",
-  "version": "1.0.0",
-  "description": "",
+  "version": "2.0.0",
+  "description": "RAG chatbot that answers questions about an uploaded PDF",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -19,6 +19,7 @@
     "@langchain/textsplitters": "^1.0.2",
     "dotenv": "^16.4.5",
     "express": "^5.3.0",
+    "multer": "^2.5.0",
     "pdf-parse": "^2.4.5"
   }
 }
